@@ -53,6 +53,24 @@ patches:
       - op: replace
         path: /spec/storage/storageClass
         value: plane-standard-hdd
+      # Backups: WAL archiving + base backups through the barman-cloud plugin
+      # to ObjectStore loopcloser-db-backup (estate-gitops
+      # apps/loop-closer/25-backup.yaml, which also holds the daily
+      # ScheduledBackup). The pods reach GCS through Workload Identity as the
+      # compute SA (conditional objectAdmin on cnpg-backups/loop-closer).
+      - op: add
+        path: /spec/serviceAccountTemplate
+        value:
+          metadata:
+            annotations:
+              iam.gke.io/gcp-service-account: 989981582956-compute@developer.gserviceaccount.com
+      - op: add
+        path: /spec/plugins
+        value:
+          - name: barman-cloud.cloudnative-pg.io
+            isWALArchiver: true
+            parameters:
+              barmanObjectName: loopcloser-db-backup
   - target:
       group: apps
       version: v1

@@ -16,26 +16,52 @@ step 5). This page is the runbook and the restore record.
 | Image | `us-east1-docker.pkg.dev/gen-lang-client-0004806238/loop-closer/loop-closer@sha256:3f76f255…` = `ghcr.io/noncelogic/loop-closer:sha-80ee5312…` (same digest, mirrored) |
 | API keys | OpenBao `kv/loopcloser/api` (principals `joe`, `hermes`) → Secret `loopcloser-api-keys` |
 | Timer | CronJob `loopcloser-tick`, every minute, unsuspended |
+| Backups | barman-cloud plugin → `gs://noncelogic-azure-exit/cnpg-backups/loop-closer/loopcloser-db/`: continuous WAL + daily base (ScheduledBackup `loopcloser-db-daily`, 03:15 UTC), 30d retention |
 
 The GKE estate has no Argo CD. Manifests are hand-applied from two places:
 
 - this repo: `deploy/overlays/gke-noncelogic-migration/` (database, API, tick, schema Job);
 - noncelogic/estate-gitops `apps/loop-closer/`: `10-externalsecrets.yaml` (GKE's External
-  Secrets Operator serves only `v1beta1`) and `20-ingress.yaml` (private route).
+  Secrets Operator serves only `v1beta1`), `20-ingress.yaml` (private route) and
+  `25-backup.yaml` (barman-cloud ObjectStore + daily ScheduledBackup).
 
 ## Apply order
 
 ```sh
 kubectl apply -f estate-gitops/apps/loop-closer/10-externalsecrets.yaml
+kubectl apply -f estate-gitops/apps/loop-closer/25-backup.yaml  # ObjectStore before the Cluster names it
 kubectl apply -k deploy/overlays/gke-noncelogic-migration      # DB, schema Job, API, tick
 kubectl -n loop-closer wait job/loopcloser-schema --for=condition=complete
 kubectl apply -f estate-gitops/apps/loop-closer/20-ingress.yaml
 curl -s https://loopcloser.ts.noncelogic.com/healthz
 ```
 
-To roll a new image: mirror the GHCR digest to the Artifact Registry repo `loop-closer`
-(`docker buildx imagetools create --tag <AR>/loop-closer:sha-<commit> ghcr.io/noncelogic/loop-closer:sha-<commit>`),
-change the digest in the overlay, delete Job `loopcloser-schema`, and re-apply.
+To roll a new image: every merge to `main` publishes
+`us-east1-docker.pkg.dev/gen-lang-client-0004806238/loop-closer/loopcloser:sha-<commit>`
+(`.github/workflows/estate-image.yml`, docs/ops/estate-image.md); take the digest from that
+run's *Record pushed digest* step, set the overlay's `images` entry to
+`newName: …/loop-closer/loopcloser` with that `digest`, delete Job `loopcloser-schema`, and
+re-apply. (The image running since the restore is the GHCR image mirrored as
+`…/loop-closer/loop-closer@sha256:3f76f255…`.)
+
+## Backups
+
+`loopcloser-db` archives WAL continuously and takes a daily base backup through the
+barman-cloud plugin (ns `cnpg-system`), the same pattern as Corpus Ranker. The overlay adds
+the plugin (`barmanObjectName: loopcloser-db-backup`, WAL archiver) and the Workload Identity
+annotation (compute SA `989981582956-compute@developer`, which has conditional objectAdmin on
+the `cnpg-backups/loop-closer` prefix of bucket `noncelogic-azure-exit` and a
+workloadIdentityUser binding for KSA `loop-closer/loopcloser-db`). The ObjectStore and the
+ScheduledBackup are in estate-gitops `apps/loop-closer/25-backup.yaml`.
+
+- Verified 2026-12-17: Cluster condition `ContinuousArchiving=True`; manual Backup
+  `loopcloser-db-base-validate` completed, backupId `20261217T044337`; first recoverability
+  point 2026-12-17T04:43:47Z.
+- Check: `kubectl -n loop-closer get backup` (newest `completed`) and
+  `kubectl -n loop-closer get objectstore loopcloser-db-backup -o jsonpath='{.status}'`.
+- Restore: create a new Cluster (never over the live one) with `bootstrap.recovery.source`
+  naming an `externalClusters` entry that uses plugin `barman-cloud.cloudnative-pg.io` with
+  `barmanObjectName: loopcloser-db-backup` and `serverName: loopcloser-db`.
 
 ## Restore record (2026-12-17)
 
@@ -55,12 +81,9 @@ change the digest in the overlay, delete Job `loopcloser-schema`, and re-apply.
 
 ## Known gaps
 
-- **No backups.** Like aks-obs-01, `loopcloser-db` has no barman/WAL archive. Corpus Ranker's
-  GKE barman-cloud plugin + GCS pattern (estate-gitops `apps/corpus-ranker/25-backup-objectstore.yaml`)
-  is the model to copy.
-- **CI cannot run.** Every workflow targets `[self-hosted, aks]` runners, which no longer exist;
-  `ESTATE_REGISTRY` (noncelogicci.azurecr.io) and `OPENBAO_ADDR` (vault.noncelogic.internal) point
-  at deleted Azure resources. The scheduled `deploy` workflow queues and is cancelled every hour.
-  Re-homing CI to the `onprem` runner group (the Rove/Walwarden pattern) and a GKE deploy path
-  are follow-ups.
+- **CI** was re-homed on 2026-12-17 (loop-closer#95): every workflow runs on the on-prem org
+  runner group `onprem` (opened to public repositories for loop-closer; fork-PR runs need
+  approval for all external contributors), and the estate image goes to Artifact Registry
+  through Workload Identity (docs/ops/estate-image.md). There is still no automated GKE
+  deploy: rolls are by hand as above.
 - `loopcloser-listings-read` CronJob is not deployed on GKE (it shipped suspended on AKS).
