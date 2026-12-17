@@ -1,0 +1,79 @@
+# Loop Closer on GKE `noncelogic-migration` (us-east1-b), the Google Cloud
+# estate that replaced aks-obs-01 (Azure, deleted). Restored 2026-12-17 per
+# meta-harness devops/gcloud-migration/04-core-services.md step 5; runbook in
+# docs/ops/gke-noncelogic-migration.md.
+#
+# The GKE estate has no Argo CD: this overlay is hand-applied
+# (`kubectl apply -k`), in the order the runbook gives. Differences from
+# aks-obs-01:
+# - No ExternalSecrets here. GKE's External Secrets Operator serves only
+#   external-secrets.io/v1beta1, so the API-key ExternalSecret (same OpenBao
+#   path kv/loopcloser/api) lives in noncelogic/estate-gitops
+#   apps/loop-closer/10-externalsecrets.yaml. The registry-pull ExternalSecret
+#   is dropped: the image is mirrored to Artifact Registry, which the node
+#   service account reads, so no pull secret is needed.
+# - Storage class plane-standard-hdd (the region's SSD quota is spent; same
+#   choice as every other restored CNPG cluster).
+# - Image: the GHCR image ci.yml published for main, mirrored by digest to
+#   us-east1-docker.pkg.dev/gen-lang-client-0004806238/loop-closer.
+# - The schema Job is a plain Job (no Argo hook); delete and re-apply it to
+#   re-run migrations.
+# - The private route (https://loopcloser.ts.noncelogic.com) is estate-owned:
+#   estate-gitops apps/loop-closer/20-ingress.yaml.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: loop-closer
+
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: loopcloser
+      app.kubernetes.io/managed-by: kustomize
+
+resources:
+  - ../../base
+  - schema-job.yaml
+
+patches:
+  - target:
+      group: external-secrets.io
+      kind: ExternalSecret
+    patch: |-
+      $patch: delete
+      apiVersion: external-secrets.io/v1
+      kind: ExternalSecret
+      metadata:
+        name: ignored
+  - target:
+      group: postgresql.cnpg.io
+      version: v1
+      kind: Cluster
+      name: loopcloser-db
+    patch: |-
+      - op: replace
+        path: /spec/storage/storageClass
+        value: plane-standard-hdd
+  - target:
+      group: apps
+      version: v1
+      kind: Deployment
+      name: loopcloser
+    patch: |-
+      - op: remove
+        path: /spec/template/spec/imagePullSecrets
+  - target:
+      group: batch
+      version: v1
+      kind: CronJob
+      name: loopcloser-tick
+    patch: |-
+      - op: remove
+        path: /spec/jobTemplate/spec/template/spec/imagePullSecrets
+      - op: replace
+        path: /spec/suspend
+        value: false
+
+images:
+  - name: ghcr.io/noncelogic/loop-closer
+    newName: us-east1-docker.pkg.dev/gen-lang-client-0004806238/loop-closer/loop-closer
+    digest: sha256:3f76f2550265b255aebabf418bfa63240f42b2b5365adbee817e8e8395b5f7b7

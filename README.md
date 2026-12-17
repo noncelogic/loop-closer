@@ -47,6 +47,12 @@ directory (default `db/migrations` under the app root). `tests/schema/migrate.te
 
 ## Deployment
 
+**Where it runs now (2026-12-17):** GKE `noncelogic-migration` (Google Cloud), namespace
+`loop-closer`, private URL `https://loopcloser.ts.noncelogic.com` (tailnet only). aks-obs-01
+and its Azure registry are gone; the AKS overlay and the ACR publish path below are historical
+until CI is re-homed. The live deploy is `deploy/overlays/gke-noncelogic-migration/`, hand-applied;
+runbook and the restore record: `docs/ops/gke-noncelogic-migration.md`.
+
 `Dockerfile` builds the service image; CI (job `image`) publishes it to
 `ghcr.io/noncelogic/loop-closer` on pushes to `main`. On the same pushes,
 `.github/workflows/estate-image.yml` builds it on the estate's self-hosted ARC runners (`[self-hosted, aks]`) and pushes
