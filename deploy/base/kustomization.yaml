@@ -23,6 +23,7 @@ configMapGenerator:
   - name: loopcloser-api-scopes
     files:
       - hermes=api-scopes/hermes
+      - grokbot=api-scopes/grokbot
 
 # Published by .github/workflows/ci.yml (job `image`). deploy/overlays/aks-obs-01,
 # what the estate syncs, pins the estate-registry sha-<commit> image instead.
