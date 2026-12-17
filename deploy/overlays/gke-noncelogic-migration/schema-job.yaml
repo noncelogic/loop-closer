@@ -1,0 +1,51 @@
+# Applies db/migrations with the migrate entrypoint (src/migrate.ts) before the
+# API serves. Hand-applied (no Argo CD on GKE): after the loopcloser-db
+# cluster is healthy and before the Deployment. Migrations are idempotent, so
+# to re-run: kubectl -n loop-closer delete job loopcloser-schema, then
+# re-apply the overlay. The image is set by the overlay's `images` pin.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: loopcloser-schema
+  labels:
+    app.kubernetes.io/name: loopcloser
+    app.kubernetes.io/component: schema
+spec:
+  backoffLimit: 4
+  activeDeadlineSeconds: 600
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: loopcloser
+        app.kubernetes.io/component: schema
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: migrate
+          image: ghcr.io/noncelogic/loop-closer
+          command: ["node", "dist/migrate.js"]
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: loopcloser-db-app
+                  key: uri
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
