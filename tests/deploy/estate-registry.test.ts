@@ -8,6 +8,13 @@
 // from a registry the published image is not in.
 // Rule: policies/placement-defaults.yaml#credentials (per-product, pull-only).
 //
+// aks-obs-01 and its registry noncelogicci.azurecr.io were deleted with the
+// Azure estate (2026-11-28). The publish now pushes to Artifact Registry
+// (ESTATE_REGISTRY, recorded in docs/ops/estate-image.md) for GKE
+// noncelogic-migration; the aks-obs-01 overlay is kept as the record of the
+// retired estate and still pulls from the retired registry, checked here so
+// the overlay and its pull runbook stay consistent with each other.
+//
 // Renders the overlay with a real kustomize and reads repository files only:
 // nothing here reaches a registry, OpenBao or a cluster.
 import { test } from "node:test";
@@ -19,8 +26,10 @@ import { kustomizeBuild, parseObjects, repoRoot, type Obj } from "./manifest-che
 import { OVERLAY_DIR, PINNED_ESTATE_IMAGE, overlayImageEntry } from "./estate-image-pin.ts";
 
 // The estate registry the publish job pushes to (repository variable
-// ESTATE_REGISTRY on noncelogic/loop-closer).
-const ESTATE_REGISTRY = "noncelogicci.azurecr.io";
+// ESTATE_REGISTRY on noncelogic/loop-closer): Artifact Registry repo loop-closer.
+const ESTATE_REGISTRY = "us-east1-docker.pkg.dev/gen-lang-client-0004806238/loop-closer";
+// The retired Azure registry the aks-obs-01 overlay was published to.
+const RETIRED_AKS_REGISTRY = "noncelogicci.azurecr.io";
 
 function read(...path: string[]): string {
   return readFileSync(join(repoRoot, ...path), "utf8");
@@ -60,10 +69,14 @@ function podSpec(o: Obj): Obj {
   return o["kind"] === "CronJob" ? o["spec"]["jobTemplate"]["spec"]["template"]["spec"] : o["spec"]["template"]["spec"];
 }
 
-test("the aks-obs-01 overlay pulls loopcloser from the registry the estate-image publish job pushes to", () => {
+test("the runbook records the Artifact Registry repository the publish pushes to", () => {
+  assert.equal(recordedEstateRegistry(), ESTATE_REGISTRY, "the recorded ESTATE_REGISTRY is the estate registry");
+  assert.equal(publishedRepository(), "loopcloser");
+});
+
+test("the retired aks-obs-01 overlay pulls loopcloser from the retired registry its pull runbook covers", () => {
   const name = publishedRepository();
-  const registry = recordedEstateRegistry();
-  assert.equal(registry, ESTATE_REGISTRY, "the recorded ESTATE_REGISTRY is the estate registry");
+  const registry = RETIRED_AKS_REGISTRY;
   const published = `${registry}/${name}`;
 
   // The overlay's images entry rewrites the base image to the published repository.

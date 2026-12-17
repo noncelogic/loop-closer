@@ -24,7 +24,7 @@ name: deploy
 # run of this workflow and lets `deploy` run only when main moved since then,
 # so an empty batch runs nothing and no commit is verified twice.
 #
-# Every job runs on the self-hosted org scale set (Rule:
+# Every job runs on the on-prem org runner group `onprem` (Rule:
 # policies/placement-defaults.yaml#estate). Checked by
 # tests/delivery/batch.test.ts and tests/delivery/deploy.test.ts.
 on:
@@ -42,7 +42,7 @@ concurrency:
 
 jobs:
   batch:
-    runs-on: [self-hosted, aks]
+    runs-on: onprem
     timeout-minutes: 5
     permissions:
       actions: read
@@ -66,7 +66,7 @@ jobs:
   deploy:
     needs: batch
     if: ${{ needs.batch.outputs.run == 'true' }}
-    runs-on: [self-hosted, aks]
+    runs-on: onprem
     timeout-minutes: 30
     permissions:
       contents: read

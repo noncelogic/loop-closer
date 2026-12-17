@@ -147,9 +147,10 @@ test("lists every vars and secrets input the estate-image workflows declare", ()
   const entries = loadRecord();
   const inputs = workflowInputs(repoWorkflows());
   const names = new Set(inputs.map((i) => `${i.kind} ${i.name}`));
-  // The publish and its pull-request check read both repository variables.
-  assert.ok(names.has("github-variable ESTATE_REGISTRY"), "estate-image reads vars.ESTATE_REGISTRY");
-  assert.ok(names.has("github-variable OPENBAO_ADDR"), "estate-image reads vars.OPENBAO_ADDR");
+  // The publish and its pull-request check read the three repository variables.
+  for (const v of ["ESTATE_REGISTRY", "GCP_WORKLOAD_IDENTITY_PROVIDER", "GCP_PUBLISH_SERVICE_ACCOUNT"]) {
+    assert.ok(names.has(`github-variable ${v}`), `estate-image reads vars.${v}`);
+  }
   assert.deepEqual(missingFromRecord(entries, inputs), [], "every estate-image workflow input is recorded");
 
   // A new vars.* or secrets.* reference in an estate-image workflow or job is caught...

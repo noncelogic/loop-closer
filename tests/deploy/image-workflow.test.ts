@@ -1,9 +1,10 @@
 // LC-D1b acceptance: on merge to main, .github/workflows/estate-image.yml
 // builds the loopcloser image and pushes it, tagged sha-<commit>, to the
-// estate registry that aks-obs-01 pulls from. Since LC-EST-PUBLISH-RUNNER it
-// runs on the ARC org scale set [self-hosted, aks] (tests/workflows/runners.test.ts); since
-// LC-EST-IMAGE-PUBLISH it logs in to the registry with loop-closer's push
-// credential from OpenBao, never repository secrets. Static check of the
+// estate registry (Artifact Registry repo loop-closer) that GKE
+// noncelogic-migration pulls from. It runs on the on-prem runner group
+// (tests/workflows/runners.test.ts) and signs in to the registry through
+// Workload Identity Federation as loop-closer-publish, never with repository
+// secrets. Static check of the
 // workflow file: nothing here runs a build, reaches a registry or reads a
 // secret.
 import { test } from "node:test";
@@ -31,14 +32,14 @@ test("the estate image workflow publishes from main only and logs in to the esta
   const { text, wf } = load();
 
   // Trigger: pushes to main only. No pull_request / pull_request_target /
-  // workflow_run: the registry push credential must never be reachable from
+  // workflow_run: the registry push identity must never be reachable from
   // unmerged code (docs/EXTERNAL-REVIEW.md §1).
   const on = wf["on"] as Obj;
   assert.deepEqual(Object.keys(on), ["push"], "only `push` triggers the estate image workflow");
   assert.deepEqual(on["push"], { branches: ["main"] }, "only pushes to main");
 
   // Least privilege: read the repo; only the publish job may also mint the
-  // OIDC token OpenBao's JWT auth accepts.
+  // OIDC token the Workload Identity provider accepts.
   assert.deepEqual(wf["permissions"], { contents: "read" });
 
   const jobs = wf["jobs"] as Obj;
@@ -62,11 +63,14 @@ test("the estate image workflow publishes from main only and logs in to the esta
   ) ?? assert.fail("a job builds and pushes the image");
   const all = steps(job as Obj);
 
-  // Registry login: the OpenBao-backed script, which fails loudly naming any
-  // missing input before anything is pushed.
-  const loginIdx = all.findIndex((s) => String(s["run"] ?? "").trim() === "node .github/scripts/estate-registry-credential.mjs login");
-  assert.ok(loginIdx > 0, `job ${jobName} logs in to the registry with the OpenBao push credential`);
-  assert.deepEqual(Object.keys(all[loginIdx]!["env"] as Obj).sort(), ["ESTATE_REGISTRY", "OPENBAO_ADDR"]);
+  // Registry login: a short-lived access token minted through Workload
+  // Identity Federation, handed to docker on stdin.
+  const authIdx = all.findIndex((s) => String(s["uses"] ?? "").startsWith("google-github-actions/auth@"));
+  assert.ok(authIdx > 0, `job ${jobName} becomes the publish identity through Workload Identity`);
+  assert.equal((all[authIdx]!["with"] as Obj)["create_credentials_file"], false, "no credential file lands in the build context");
+  const loginIdx = all.findIndex((s) => /docker login --username oauth2accesstoken --password-stdin/.test(String(s["run"] ?? "")));
+  assert.ok(loginIdx > authIdx, `job ${jobName} logs in to the registry with the minted token`);
+  assert.deepEqual(Object.keys(all[loginIdx]!["env"] as Obj).sort(), ["ACCESS_TOKEN", "ESTATE_REGISTRY"]);
   assert.ok(!all.some((s) => String(s["uses"] ?? "").startsWith("docker/login-action@")), "no docker/login-action");
 
   // Build and push, tagged sha-<commit>, to the estate registry only.
@@ -87,7 +91,8 @@ test("the estate image workflow publishes from main only and logs in to the esta
 });
 
 // LC-D1b-PUSH: the ops runbook names (never the values of) every repository
-// variable the workflow reads and the OpenBao path of the push credential, so
+// variable the workflow reads and the publish identity (Workload Identity
+// provider and service account), so
 // the estate side provisions exactly what the workflow expects. The runbook's
 // "Repository variables" table must match the workflow's `vars.*` set exactly;
 // the workflow reads no repository secret (LC-EST-IMAGE-PUBLISH).
@@ -109,7 +114,7 @@ function tableNames(section: string): string[] {
   return [...section.matchAll(/^\|\s*`([A-Za-z_][A-Za-z0-9_]*)`\s*\|/gm)].map((m) => m[1]!).sort();
 }
 
-test("every repository variable the estate-image workflow reads, and the OpenBao push credential path, is named in docs/ops/estate-image.md", () => {
+test("every repository variable the estate-image workflow reads, and the publish identity, is named in docs/ops/estate-image.md", () => {
   const { text } = load();
   const doc = readFileSync(RUNBOOK, "utf8");
 
@@ -121,7 +126,8 @@ test("every repository variable the estate-image workflow reads, and the OpenBao
     `the runbook's "Repository variables" table names exactly the variables the workflow reads`,
   );
   assert.ok(!doc.includes("## Repository secrets"), "the runbook lists no repository secret: the workflow reads none");
-  assert.ok(runbookSection(doc, "OpenBao push credential").includes("`kv/loop-closer/registry-push`"), "the runbook names the push credential path");
+  const identity = runbookSection(doc, "Publish identity");
+  for (const name of ["loop-closer-github", "loop-closer-publish"]) assert.ok(identity.includes(`\`${name}\``), `the runbook names ${name}`);
 
   // The published tag the workflow pushes is the one the runbook promises.
   assert.ok(doc.includes("loopcloser:sha-<commit>"), "the runbook names the published tag loopcloser:sha-<commit>");

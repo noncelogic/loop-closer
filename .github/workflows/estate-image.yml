@@ -1,32 +1,36 @@
 name: estate-image
 
 # LC-D1b: on merge to main, build the loopcloser image and push it, tagged
-# sha-<commit>, to the estate registry that aks-obs-01 pulls from. Never
-# touches a cluster: rollout is estate-side GitOps, pinning a sha-<commit> tag.
+# sha-<commit>, to the estate registry: Google Artifact Registry repo
+# `loop-closer` (ESTATE_REGISTRY), which GKE noncelogic-migration pulls with its
+# node service account. Never touches a cluster: rollout pins a sha-<commit>
+# digest in deploy/overlays/gke-noncelogic-migration
+# (docs/ops/gke-noncelogic-migration.md).
 #
 # Trigger is `push` to main only: no pull_request, pull_request_target or
-# workflow_run, so unmerged code never reaches the registry push credential
+# workflow_run, so unmerged code never reaches the push identity
 # (docs/EXTERNAL-REVIEW.md §1). The pull-request dry runs are ci.yml's
 # `estate-image-dry-run` (build) and `estate-image-inputs` (registry inputs).
 #
-# Runner: the self-hosted ARC org scale set noncelogic-org (runs-on
-# [self-hosted, aks]), as every ci.yml job is (LC-EST-PUBLISH-RUNNER; Rule:
-# policies/placement-defaults.yaml#estate, no GitHub-hosted runners). A
-# GitHub-hosted runner cannot reach the estate OpenBao, so the login below
-# could not read the push credential there. The scale set serves every private
-# noncelogic repo; the passband-ci set is registered only for
-# noncelogic/loopmentum. Its runner image has no node, so the job sets it up.
+# Runner: the on-prem org runner group `onprem` (runs-on onprem), as every
+# ci.yml job is (the Azure ARC scale sets were deleted with the Azure estate;
+# Rule: policies/placement-defaults.yaml#estate, no GitHub-hosted runners).
+# Its runner image has no node, so the job sets it up.
 #
-# Registry login (LC-EST-IMAGE-PUBLISH): loop-closer's own least-privilege push
-# credential, custodied in OpenBao at kv/loop-closer/registry-push (Rule:
-# policies/placement-defaults.yaml#credentials), read through GitHub OIDC and
-# OpenBao JWT auth by .github/scripts/estate-registry-credential.mjs. No
-# repository secret is read. Repository variables:
-#   ESTATE_REGISTRY   registry aks-obs-01 pulls from
-#   OPENBAO_ADDR      estate OpenBao address
-# ci.yml's `estate-image-inputs` job runs the same script in `check` mode on
-# every pull request. tests/deploy/image-workflow.test.ts and
-# tests/ci/estate-image-workflow.test.ts check this file.
+# Registry sign-in (LC-EST-IMAGE-PUBLISH): GitHub OIDC through Workload
+# Identity Federation (pool loop-closer-github, provider loop-closer-publish,
+# which accepts only this repository, refs/heads/main and the workflow named
+# `estate-image`) as service account loop-closer-publish, which holds Artifact
+# Registry writer on repo `loop-closer` only. Only a short-lived access token is
+# minted; no key exists, no credential file is written and no repository
+# secret is read. Repository variables:
+#   ESTATE_REGISTRY                  <region>-docker.pkg.dev/<project>/loop-closer
+#   GCP_WORKLOAD_IDENTITY_PROVIDER   the WIF provider above
+#   GCP_PUBLISH_SERVICE_ACCOUNT      loop-closer-publish@<project>.iam.gserviceaccount.com
+# ci.yml's `estate-image-inputs` job checks them on every pull request
+# (.github/scripts/estate-registry-inputs.mjs check).
+# tests/deploy/image-workflow.test.ts and tests/ci/estate-image-workflow.test.ts
+# check this file.
 on:
   push:
     branches: [main]
@@ -44,10 +48,10 @@ concurrency:
 
 jobs:
   publish:
-    runs-on: [self-hosted, aks]
+    runs-on: onprem
     timeout-minutes: 20
-    # id-token: write lets the job mint the OIDC token OpenBao's JWT auth
-    # accepts for role loop-closer-registry-push (bound to main).
+    # id-token: write lets the job mint the OIDC token the Workload Identity
+    # provider loop-closer-publish accepts (bound to main and this workflow).
     permissions:
       contents: read
       id-token: write
@@ -64,15 +68,23 @@ jobs:
       - uses: docker/setup-buildx-action@v3
         with:
           driver: docker
-      - name: Log in to the estate registry with the OpenBao push credential
+      - name: Become the publish identity
+        id: gcp
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_PUBLISH_SERVICE_ACCOUNT }}
+          token_format: access_token
+          create_credentials_file: false
+      - name: Log in to the estate registry
         env:
           ESTATE_REGISTRY: ${{ vars.ESTATE_REGISTRY }}
-          OPENBAO_ADDR: ${{ vars.OPENBAO_ADDR }}
-        run: node .github/scripts/estate-registry-credential.mjs login
-      # The node base comes from the estate registry cache (ACR cache rule for
-      # node) with the credential logged in above, never from Docker Hub: run
-      # 44531071209 got 429 Too Many Requests from registry-1.docker.io, since
-      # every aks-ci-01 node shares one egress IP (LC-EST-BASE-FROM-ACR). ci's
+          ACCESS_TOKEN: ${{ steps.gcp.outputs.access_token }}
+        run: printf '%s' "$ACCESS_TOKEN" | docker login --username oauth2accesstoken --password-stdin "${ESTATE_REGISTRY%%/*}"
+      # The node base comes from the estate registry (node:24-bookworm-slim
+      # mirrored into the loop-closer repository) with the token logged in
+      # above, never from Docker Hub: run 44531071209 got 429 Too Many Requests
+      # from registry-1.docker.io on a shared egress IP (LC-EST-BASE-FROM-ACR). ci's
       # estate-image-dry-run holds no registry credential and keeps the
       # Dockerfile default.
       # The base pull and the image push are the publish's external registry
@@ -103,8 +115,7 @@ jobs:
         run: node .github/scripts/estate-registry-retry.mjs push "$IMAGE_REF"
       # The digest the registry returned for this push, with its source
       # commit and run, so the overlay can pin exactly this image by digest
-      # once a pull of it on aks-obs-01 is verified (LC-EST-IMAGE-READY,
-      # deploy/overlays/aks-obs-01/image-evidence.json). Nothing secret.
+      # (deploy/overlays/gke-noncelogic-migration, LC-EST-IMAGE-READY). Nothing secret.
       - name: Record pushed digest
         env:
           DIGEST: ${{ steps.push.outputs.digest }}
@@ -127,4 +138,4 @@ jobs:
         if: always()
         env:
           ESTATE_REGISTRY: ${{ vars.ESTATE_REGISTRY }}
-        run: docker logout "$ESTATE_REGISTRY" || true
+        run: docker logout "${ESTATE_REGISTRY%%/*}" || true
