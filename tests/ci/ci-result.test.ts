@@ -50,7 +50,7 @@ test("the gate always reports and hands every needed job's result to ci-gate.sh"
   const result = jobs[RESULT] as Obj;
   assert.equal(result["name"] ?? RESULT, RESULT, "the check name branch protection requires");
   assert.match(String(result["if"]), /^\s*(\$\{\{\s*)?always\(\)(\s*\}\})?\s*$/, "runs even when a needed job fails, so the check is never skipped");
-  assert.deepEqual(result["runs-on"], ["self-hosted", "aks"]);
+  assert.equal(result["runs-on"], "onprem");
   assert.deepEqual(result["permissions"], { contents: "read" });
   const steps = result["steps"] as Obj[];
   const decide = steps.find((s) => /\bci-gate\.sh\b/.test(String(s["run"] ?? "")));

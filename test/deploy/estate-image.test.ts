@@ -4,7 +4,7 @@
 // (deploy/overlays/aks-obs-01/listings-read.yaml). The publish itself can only
 // act on main, so ci.yml carries its
 // pull-request dry run (policy main-stays-green): job `estate-image-dry-run`
-// builds the same context and Dockerfile on the ARC org scale set, pushes
+// builds the same context and Dockerfile on the on-prem runner group, pushes
 // nothing, and runs the CronJob's command in the built image through
 // .github/scripts/estate-image-smoke.sh.
 //
@@ -122,7 +122,7 @@ test("the estate image built by the publish dry run starts the portal-read entry
   const command = listingsReadCommand();
   assert.deepEqual(command, ["node", "dist/portal-read.js"], "the CronJob runs the portal-read entrypoint");
 
-  // The dry run: a pull-request job, on the ARC org scale set, that builds
+  // The dry run: a pull-request job, on the on-prem runner group, that builds
   // exactly what the main publish builds and pushes nothing.
   const ci = parse(readFileSync(CI, "utf8")) as Obj;
   assert.ok("pull_request" in (ci["on"] as Obj), "ci.yml runs on pull requests");
@@ -130,7 +130,7 @@ test("the estate image built by the publish dry run starts the portal-read entry
   const job = (ci["jobs"] as Obj)[DRY_RUN_JOB] as Obj | undefined;
   assert.ok(job, `ci.yml has the ${DRY_RUN_JOB} job`);
   assert.equal(job["if"], undefined, "the dry run runs on every event, pull requests included");
-  assert.deepEqual(job["runs-on"], ["self-hosted", "aks"], "the dry run runs on the ARC org scale set, like the publish");
+  assert.equal(job["runs-on"], "onprem", "the dry run runs on the on-prem runner group, like the publish");
   assert.deepEqual(job["permissions"], { contents: "read" }, "the dry run can read the repo and nothing else");
   const text = JSON.stringify(job);
   assert.ok(!/secrets\.|github\.token|vars\./.test(text), "the dry run reads no secret and no estate configuration");
@@ -496,7 +496,7 @@ test("the publish pulls the node base and pushes the image through the bounded r
   const publish = parse(readFileSync(PUBLISH, "utf8")) as Obj;
   const steps = ((publish["jobs"] as Obj)["publish"] as Obj)["steps"] as Obj[];
   const idx = (pred: (s: Obj) => boolean) => steps.findIndex(pred);
-  const login = idx((s) => String(s["run"] ?? "").includes("estate-registry-credential.mjs login"));
+  const login = idx((s) => String(s["run"] ?? "").includes("docker login --username oauth2accesstoken --password-stdin"));
   const pull = idx((s) => String(s["run"] ?? "").trim() === `node ${RETRY_REL} pull "$NODE_IMAGE"`);
   const build = idx((s) => String(s["uses"] ?? "").startsWith("docker/build-push-action@"));
   const push = idx((s) => String(s["run"] ?? "").trim() === `node ${RETRY_REL} push "$IMAGE_REF"`);

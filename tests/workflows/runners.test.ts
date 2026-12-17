@@ -1,9 +1,10 @@
 // LC-EST-PUBLISH-RUNNER acceptance: every job in .github/workflows runs on the
-// self-hosted ARC org scale set noncelogic-org (runs-on [self-hosted, aks]),
-// never on a GitHub-hosted runner (Rule: policies/placement-defaults.yaml#estate,
-// policy no-github-hosted-runners). A GitHub-hosted runner cannot reach the
-// estate OpenBao, so the estate-image publish could not log in for its push
-// credential. The scale set's runner image has no node and no system python,
+// on-prem org runner group `onprem` (runs-on onprem), never on a GitHub-hosted
+// runner (Rule: policies/placement-defaults.yaml#estate, policy
+// no-github-hosted-runners). The Azure ARC scale set noncelogic-org
+// ([self-hosted, aks]) was deleted with the Azure estate on 2026-11-28; the
+// on-prem group is the one noncelogic/fidemra and noncelogic/rove use, and
+// loop-closer is granted access to it. Its runner image has no node and no system python,
 // so every job that runs node or npm installs node with actions/setup-node
 // first. Static check of the workflow files: nothing here reaches GitHub, a
 // runner, a registry or OpenBao.
@@ -18,8 +19,8 @@ const repoRoot = execFileSync("git", ["rev-parse", "--show-toplevel"], { encodin
 const WORKFLOWS = join(repoRoot, ".github", "workflows");
 type Obj = Record<string, any>;
 
-/** The labels of the ARC org scale set noncelogic-org (meta-harness devops/aks/ci-runners/arc/org-values.yaml). */
-export const ORG_SCALE_SET = ["self-hosted", "aks"] as const;
+/** The label of the on-prem org runner group (runs-on: onprem, as noncelogic/fidemra and noncelogic/rove use). */
+export const ORG_SCALE_SET = ["onprem"] as const;
 
 // GitHub-hosted runner labels (Linux, Windows, macOS, larger runners).
 const GITHUB_HOSTED = /^(ubuntu|windows|macos)-/;
@@ -43,7 +44,7 @@ export function offScaleSet(job: Obj): string | null {
     if (GITHUB_HOSTED.test(l)) return `label ${l} is a GitHub-hosted runner`;
   }
   if (ls.length !== ORG_SCALE_SET.length || ORG_SCALE_SET.some((l, i) => ls[i] !== l)) {
-    return `runs-on ${JSON.stringify(runsOn)} is not the org scale set ${JSON.stringify(ORG_SCALE_SET)}`;
+    return `runs-on ${JSON.stringify(runsOn)} is not the on-prem runner group ${JSON.stringify(ORG_SCALE_SET)}`;
   }
   return null;
 }
@@ -82,7 +83,7 @@ test("no workflow job runs on a GitHub-hosted runner", () => {
 
   // The publish that deploy step CLOSER-249 waits on is one of them.
   const publish = ((all.find(([f]) => f === "estate-image.yml")![1]["jobs"] as Obj)["publish"]) as Obj;
-  assert.deepEqual(publish["runs-on"], [...ORG_SCALE_SET]);
+  assert.equal(publish["runs-on"], "onprem");
 });
 
 test("a job off the org scale set is caught", () => {
@@ -98,11 +99,13 @@ test("a job off the org scale set is caught", () => {
     ["self-hosted", "passband-ci"],
     ["self-hosted", "aks", "passband-ci"],
     ["aks", "self-hosted"],
+    ["self-hosted", "aks"],
+    ["onprem", "aks"],
     "${{ vars.RUNNER }}",
     { group: "large" },
     undefined,
   ]) {
     assert.notEqual(offScaleSet({ "runs-on": runsOn }), null, `runs-on ${JSON.stringify(runsOn)} is rejected`);
   }
-  assert.equal(offScaleSet({ "runs-on": ["self-hosted", "aks"] }), null);
+  assert.equal(offScaleSet({ "runs-on": "onprem" }), null);
 });

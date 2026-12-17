@@ -1,9 +1,9 @@
 name: ci
 
 # Plain `pull_request` only — never `pull_request_target` (docs/EXTERNAL-REVIEW.md §1).
-# Every job runs on the estate's self-hosted ARC org scale set noncelogic-org
-# (runs-on [self-hosted, aks]), never a GitHub-hosted runner (LC-EST-PUBLISH-RUNNER;
-# Rule: policies/placement-defaults.yaml#estate). The runner image has no node:
+# Every job runs on the on-prem org runner group `onprem` (runs-on onprem), never a
+# GitHub-hosted runner (LC-EST-PUBLISH-RUNNER; Rule:
+# policies/placement-defaults.yaml#estate). The runner image has no node:
 # a job that runs node installs it with actions/setup-node first.
 on:
   push:
@@ -19,7 +19,7 @@ concurrency:
 
 jobs:
   test:
-    runs-on: [self-hosted, aks]
+    runs-on: onprem
     timeout-minutes: 15
     env:
       KUBECTL_VERSION: v1.34.1
@@ -52,7 +52,7 @@ jobs:
   # pull request gets a unit verdict within minutes. `gate` needs it, so it
   # is required. Checked by tests/delivery/merge-unit.test.ts.
   unit:
-    runs-on: [self-hosted, aks]
+    runs-on: onprem
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
@@ -73,7 +73,7 @@ jobs:
   # the runner image ships. Touches no cluster and reads no secret: no kubeconfig, no
   # cluster credentials, and the token stays read-only.
   manifests:
-    runs-on: [self-hosted, aks]
+    runs-on: onprem
     timeout-minutes: 10
     env:
       KUBECTL_VERSION: v1.34.1
@@ -96,7 +96,7 @@ jobs:
   # main. Never touches a cluster: rollout of deploy/ is estate-side GitOps.
   image:
     needs: test
-    runs-on: [self-hosted, aks]
+    runs-on: onprem
     timeout-minutes: 15
     permissions:
       contents: read
@@ -128,7 +128,7 @@ jobs:
 
   # The pull-request dry run of .github/workflows/estate-image.yml (policy
   # main-stays-green). The publish can only act on main; this job builds the same context and Dockerfile on the
-  # org scale set, tags it like the publish without a registry, pushes
+  # on-prem runner group, tags it like the publish without a registry, pushes
   # nothing, and runs the listings-read CronJob's command in the built image
   # (deploy/overlays/aks-obs-01/listings-read.yaml), so a merge cannot publish
   # an image that lacks the portal-read entrypoint. Reads no secret and no
@@ -136,7 +136,7 @@ jobs:
   # estate-image.yml this job dry-runs (LC-EST-PUBLISH-DRYRUN-OF). Checked by
   # test/deploy/estate-image.test.ts.
   estate-image-dry-run:
-    runs-on: [self-hosted, aks]
+    runs-on: onprem
     timeout-minutes: 15
     permissions:
       contents: read
@@ -157,21 +157,19 @@ jobs:
         run: bash .github/scripts/estate-image-smoke.sh loopcloser:sha-${{ github.sha }} node dist/portal-read.js
 
   # The pull-request dry run of the publish's registry inputs (policy
-  # main-stays-green, LC-EST-IMAGE-PUBLISH). Runs the publish's own script in
-  # `check` mode with the same inputs: ESTATE_REGISTRY and OPENBAO_ADDR are set,
-  # the job's OIDC token logs in to OpenBao as role
-  # loop-closer-registry-push-check, and the push credential at
-  # kv/loop-closer/registry-push has a current version that the publish role
-  # loop-closer-registry-push's policies grant read on. Reads only that path's
-  # metadata and the publish role's configuration and policy text, never the
-  # credential, and no repository secret. Fails naming the
-  # missing input. Checked by tests/ci/estate-image-workflow.test.ts.
+  # main-stays-green, LC-EST-IMAGE-PUBLISH). Runs
+  # .github/scripts/estate-registry-inputs.mjs `check` with the publish's own
+  # inputs: ESTATE_REGISTRY, GCP_WORKLOAD_IDENTITY_PROVIDER and
+  # GCP_PUBLISH_SERVICE_ACCOUNT are set and well-formed, and the registry host
+  # answers the registry API. A pull-request token cannot become the publish
+  # identity (its provider accepts main only), so this reads no credential and
+  # no repository secret. Fails naming the missing input. Checked by
+  # tests/ci/estate-image-workflow.test.ts.
   estate-image-inputs:
-    runs-on: [self-hosted, aks]
+    runs-on: onprem
     timeout-minutes: 5
     permissions:
       contents: read
-      id-token: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -179,11 +177,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - name: Check the estate registry variable and OpenBao push credential are reachable
+      - name: Check the estate registry and publish identity variables
         env:
           ESTATE_REGISTRY: ${{ vars.ESTATE_REGISTRY }}
-          OPENBAO_ADDR: ${{ vars.OPENBAO_ADDR }}
-        run: node .github/scripts/estate-registry-credential.mjs check
+          GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          GCP_PUBLISH_SERVICE_ACCOUNT: ${{ vars.GCP_PUBLISH_SERVICE_ACCOUNT }}
+        run: node .github/scripts/estate-registry-inputs.mjs check
 
   # The result job, and main's one required status check (policy
   # main-stays-green, COND-277): it needs every other job in this workflow, so
@@ -196,7 +195,7 @@ jobs:
   gate:
     if: ${{ always() }}
     needs: [unit, test, manifests, image, estate-image-dry-run, estate-image-inputs]
-    runs-on: [self-hosted, aks]
+    runs-on: onprem
     timeout-minutes: 5
     permissions:
       contents: read

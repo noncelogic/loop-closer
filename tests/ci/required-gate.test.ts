@@ -84,7 +84,7 @@ test(`the required result job ${REQUIRED_CHECK} needs every ci job and always re
   assert.ok(others.includes("image"), "image is among the gated jobs");
   assert.deepEqual([...needsOf(gate)].sort(), others, `${REQUIRED_CHECK} needs every other ci job`);
   assert.equal(gate["if"], "${{ always() }}", `${REQUIRED_CHECK} reports even when a needed job fails or is skipped`);
-  assert.deepEqual(gate["runs-on"], ["self-hosted", "aks"]);
+  assert.equal(gate["runs-on"], "onprem");
   assert.deepEqual(gate["permissions"], { contents: "read" }, `${REQUIRED_CHECK} only reads the repository`);
   for (const s of gate["steps"] as Obj[]) {
     assert.equal(s["if"], undefined, `every ${REQUIRED_CHECK} step runs, whatever the needed jobs' results`);

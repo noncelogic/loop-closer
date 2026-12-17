@@ -1,85 +1,74 @@
 # Estate image publish
 
 `.github/workflows/estate-image.yml` runs on every merge to `main`. It builds
-the loopcloser image on the estate's self-hosted ARC org scale set
-`noncelogic-org` (`runs-on: [self-hosted, aks]`, as every `ci` job does) and pushes it to the estate registry that aks-obs-01 pulls from as
-`loopcloser:sha-<commit>`, i.e.
-`<ESTATE_REGISTRY>/loopcloser:sha-<full commit sha>`. The workflow never
-touches a cluster: rollout is estate-side GitOps, pinning a `sha-<commit>` tag.
+the loopcloser image on the on-prem org runner group (`runs-on: onprem`, as
+every `ci` job does) and pushes it to the estate registry, Google Artifact
+Registry repository `loop-closer`, as `loopcloser:sha-<commit>`, i.e.
+`<ESTATE_REGISTRY>/loopcloser:sha-<full commit sha>`. GKE
+`noncelogic-migration` pulls from that repository with its node service
+account (no pull secret). The workflow never touches a cluster: rollout pins
+the digest in `deploy/overlays/gke-noncelogic-migration`
+(docs/ops/gke-noncelogic-migration.md).
 
-It used to target the estate's `passband-ci` self-hosted runners, but those
-are registered only for `noncelogic/loopmentum`, so no run ever started
-(LC-ESTATE-IMAGE-RUNNER). The `estate-image-hosted-v1` concurrency group
-serialises pushes, without cancelling a run in progress. It replaces the old
-`estate-image` group, which run 44147944903 (queued for the retired
-`passband-ci` label) still holds: every hosted run that waited in that group
-was cancelled behind it, so nothing was published.
+History: the publish first targeted the `passband-ci` runners (registered only
+for `noncelogic/loopmentum`, so nothing started; LC-ESTATE-IMAGE-RUNNER), then
+the Azure ARC org scale set `[self-hosted, aks]` with an OpenBao-custodied ACR
+push credential (LC-EST-PUBLISH-RUNNER, LC-EST-IMAGE-PUBLISH). The Azure estate
+(aks-ci-01, aks-obs-01, ACR `noncelogicci`, the estate OpenBao address) was
+deleted on 2026-11-28, so since 2026-12-17 every job runs on the on-prem runner
+group that noncelogic/fidemra and noncelogic/rove use (loop-closer was granted
+access to org runner group `onprem`), and the push goes to Artifact Registry.
+The `estate-image-hosted-v1` concurrency group serialises pushes without
+cancelling a run in progress. The runner image has no node, so jobs that run
+node set it up with `actions/setup-node`. `tests/workflows/runners.test.ts`
+checks this.
 
-The workflows then ran on GitHub-hosted runners, against policy
-`no-github-hosted-runners` (Rule: policies/placement-defaults.yaml#estate), and
-a GitHub-hosted runner cannot reach the estate OpenBao, so the publish could not
-log in for its push credential. Since LC-EST-PUBLISH-RUNNER every job in `ci`
-and `estate-image` runs on the org scale set, which serves every private
-noncelogic repository; its runner image has no node, so jobs that run node set
-it up with `actions/setup-node`. `tests/workflows/runners.test.ts` checks this.
-
-The registry push credential is loop-closer's own, least privilege (push to
-`loopcloser` only), per product (policy `registry-credential-per-product`),
-custodied in OpenBao at `kv/loop-closer/registry-push` and created by the
-DevOps route (Rule: policies/placement-defaults.yaml#credentials). The job
-never reads repository secrets: `.github/scripts/estate-registry-credential.mjs`
-mints the job's GitHub OIDC token, logs in to OpenBao through JWT auth and
-pipes the password to `docker login --password-stdin` (LC-EST-IMAGE-PUBLISH).
-
-This page lists configuration **by name only**. Values live in the repository
-variables and in OpenBao; credentials never go in this repository.
+This page lists configuration **by name only**. No key or credential exists
+for the publish, and none goes in this repository.
 `tests/deploy/image-workflow.test.ts` checks that this page names exactly what
 the workflow reads.
 
 ## Repository variables
 
 Set under *Settings → Secrets and variables → Actions → Variables* on
-`noncelogic/loop-closer`. These are configuration, not secrets. The login step
-fails with `repository variable <NAME> is not set` if any of them is empty.
+`noncelogic/loop-closer`. These are configuration, not secrets. The
+pull-request check fails with `<NAME> is not set` if any of them is empty.
 
 | Variable | Read by | Holds |
 | --- | --- | --- |
-| `ESTATE_REGISTRY` | `estate-registry-credential.mjs`, `estate-registry-retry.mjs`, `docker/build-push-action` | Registry host aks-obs-01 pulls from (`noncelogicci.azurecr.io`); the image is pushed as `<ESTATE_REGISTRY>/loopcloser:sha-<commit>`. `deploy/overlays/aks-obs-01` and `kv/loopcloser/registry-pull` (docs/ops/registry-pull.md) name this same host; `tests/deploy/estate-registry.test.ts` checks it |
-| `OPENBAO_ADDR` | `estate-registry-credential.mjs` | Estate OpenBao address the runner reaches (`https://…`, no trailing path) |
+| `ESTATE_REGISTRY` | `estate-registry-inputs.mjs`, the login step, `estate-registry-retry.mjs`, `docker/build-push-action` | Artifact Registry repository GKE pulls from (`us-east1-docker.pkg.dev/gen-lang-client-0004806238/loop-closer`); the image is pushed as `<ESTATE_REGISTRY>/loopcloser:sha-<commit>`. `tests/deploy/estate-registry.test.ts` checks it |
+| `GCP_WORKLOAD_IDENTITY_PROVIDER` | `estate-registry-inputs.mjs`, `google-github-actions/auth` | Full resource name of the Workload Identity provider below |
+| `GCP_PUBLISH_SERVICE_ACCOUNT` | `estate-registry-inputs.mjs`, `google-github-actions/auth` | Email of the publish service account below |
 
-## OpenBao push credential
+## Publish identity
 
-- **KV path:** `kv/loop-closer/registry-push` (KV v2, mount `kv`).
-- **Properties:** `username` and `password` (a token that can push
-  `loopcloser` to `ESTATE_REGISTRY` and nothing else). Other properties are
-  ignored.
-- **Auth:** JWT auth mount `jwt`, bound audience `openbao`, GitHub Actions
-  OIDC issuer `https://token.actions.githubusercontent.com`.
-  - Role `loop-closer-registry-push`: bound to
-    `repo:noncelogic/loop-closer:ref:refs/heads/main`; policy grants `read`
-    on `kv/data/loop-closer/registry-push` only. Used by the `publish` job.
-  - Role `loop-closer-registry-push-check`: bound to repository
-    `noncelogic/loop-closer` (pull requests included); policy grants `read`
-    on `kv/metadata/loop-closer/registry-push`,
-    `auth/jwt/role/loop-closer-registry-push` and
-    `sys/policies/acl/loop-closer-registry-push` only, so the dry run proves
-    the credential exists and that the publish role's policy grants `read` on
-    `kv/data/loop-closer/registry-push`, without ever reading the credential.
-- **Writer:** the DevOps route, through the delegated OpenBao ops AppRole, as
-  for `kv/loopcloser/registry-pull` (docs/ops/registry-pull.md).
-
-If the login fails, the step's error names the input:
-`OpenBao push credential kv/loop-closer/registry-push is unreachable: <why>`.
+- **Service account:** `loop-closer-publish` (project
+  `gen-lang-client-0004806238`). Its only grant is
+  `roles/artifactregistry.writer` on repository `loop-closer` (us-east1). No
+  key exists.
+- **Workload Identity Federation:** pool `loop-closer-github`, OIDC provider
+  `loop-closer-publish` (issuer `https://token.actions.githubusercontent.com`),
+  attribute condition: `repository == 'noncelogic/loop-closer'`,
+  `ref == 'refs/heads/main'` and `workflow == 'estate-image'`. The pool's
+  `attribute.repository/noncelogic/loop-closer` principal set holds
+  `roles/iam.workloadIdentityUser` on the service account. Same pattern as
+  Rove's `rove-github`/`rove-deploy` (meta-harness
+  devops/gcloud-migration/STATUS.md).
+- The `publish` job (`permissions: id-token: write`) runs
+  `google-github-actions/auth` with `token_format: access_token` and
+  `create_credentials_file: false`, then pipes the token to
+  `docker login --username oauth2accesstoken --password-stdin`. A
+  pull-request token cannot become this identity.
 
 ## Node base image
 
 The Dockerfile takes its node base for both stages from `ARG NODE_IMAGE`
 (default `node:24-bookworm-slim`). The publish builds with
-`NODE_IMAGE=<ESTATE_REGISTRY>/node:24-bookworm-slim`, served by the estate ACR
-cache rule for `node`, with the push credential it has already logged in with
-(the `loopcloser-push` token may read repository `node`). It pulls nothing from
-`registry-1.docker.io`: run 44531071209 got `429 Too Many Requests` there,
-because every aks-ci-01 node shares one egress IP (LC-EST-BASE-FROM-ACR). The
+`NODE_IMAGE=<ESTATE_REGISTRY>/node:24-bookworm-slim`: `node:24-bookworm-slim`
+mirrored into the `loop-closer` Artifact Registry repository (copied by digest
+with `docker buildx imagetools create` on 2026-12-17; re-copy to pick up a
+newer node). It pulls nothing from `registry-1.docker.io`: run 44531071209 got
+`429 Too Many Requests` there on a shared egress IP (LC-EST-BASE-FROM-ACR). The
 pull-request `estate-image-dry-run` holds no registry credential and keeps the
 default. `tests/ci/estate-image-workflow.test.ts` checks both.
 
@@ -103,7 +92,7 @@ the first attempt. `test/deploy/estate-image.test.ts` checks it.
 
 The publish acts only on `main`, so every pull request proves it first: the
 `ci` workflow's `estate-image-dry-run` job builds the same context and
-Dockerfile on the org scale set, tags it `loopcloser:sha-<commit>`
+Dockerfile on the on-prem runner group, tags it `loopcloser:sha-<commit>`
 without a registry, pushes nothing, and runs the listings-read CronJob's
 command (`node dist/portal-read.js`) in the built image through
 `.github/scripts/estate-image-smoke.sh`. It reads no secret and no repository
@@ -111,34 +100,36 @@ variable. `test/deploy/estate-image.test.ts` checks the job and runs the same
 build and smoke check.
 
 The `ci` workflow's `estate-image-inputs` job dry-runs the registry inputs:
-it runs `estate-registry-credential.mjs check` with the same variables, logs in
-to OpenBao as `loop-closer-registry-push-check`, checks
-`kv/loop-closer/registry-push` has a current version and checks the
-`loop-closer-registry-push` role's policies grant `read` on its data path
-(none denies it). It reads no secret and
-never the credential itself, and fails naming the missing input
-(`ESTATE_REGISTRY`, `OPENBAO_ADDR`, the OIDC token or the credential).
-`tests/ci/estate-image-workflow.test.ts` runs the script against a local
-stand-in for OpenBao.
-
+it runs `.github/scripts/estate-registry-inputs.mjs check` with the same
+variables, checks each is set and well-formed and that the registry host
+answers the registry API (`GET /v2/` → 200 or 401). It mints no token, reads no
+secret, and fails naming the missing input. `tests/ci/estate-image-workflow.test.ts`
+and `test/ci/estate-image-workflow.test.ts` run the script against a local
+stand-in registry.
 
 Both dry runs gate the merge: the `ci` workflow's `gate` job needs every
 other `ci` job and fails unless each succeeded, and branch protection on
 `main` requires `gate`, strict (policy main-stays-green).
 `tests/ci/ci-result.test.ts` checks the job.
+
 ## Verifying a publish
 
 1. Merge to `main`, then check that the `estate-image` run's `publish` job
    passes (`gh run list --workflow estate-image`).
-2. If *Log in to the estate registry with the OpenBao push credential* fails,
-   its error names the unset variable or the unreachable OpenBao input.
-3. If `docker login` or the push fails, `kv/loop-closer/registry-push` does
-   not hold a credential that can push `loopcloser` to `ESTATE_REGISTRY`.
-4. Check that the registry has `loopcloser:sha-<commit>` for the merged commit.
+2. If *Become the publish identity* fails, the Workload Identity provider's
+   condition or the service account binding does not admit this run.
+3. If the login or push fails with `denied`, `loop-closer-publish` lacks
+   Artifact Registry writer on `loop-closer`.
+4. Check that the registry has `loopcloser:sha-<commit>` for the merged commit
+   (`gcloud artifacts docker tags list <ESTATE_REGISTRY>/loopcloser`).
 5. Read the pushed digest, source commit and run id from the publish job's
    *Record pushed digest* step (job summary *Pushed loopcloser image*).
 
-## Promoting a verified digest
+## Promoting a verified digest (retired aks-obs-01)
+
+On GKE, pin the digest in `deploy/overlays/gke-noncelogic-migration` as
+docs/ops/gke-noncelogic-migration.md describes. The aks-obs-01 procedure below
+is kept as the record of the retired estate.
 
 `deploy/overlays/aks-obs-01` pins the image by digest only after that digest
 has been pulled on aks-obs-01 (LC-EST-IMAGE-READY, rule
